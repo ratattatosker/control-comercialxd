@@ -1,11 +1,14 @@
+# Codemagic: pruebas del núcleo y de la app, APK release y comprobación de la APK.
+# Flutter 3.50.3 = Dart 3.14.3 (lo que pide app/pubspec.yaml) y la revisión de app/.metadata.
+# Sin keystore privado: el release se firma con la clave debug (app/android/app/build.gradle.kts).
 workflows:
   control-comercial-android-apk:
-    name: Cafetería Rubí - APK Android
+    name: Control Comercial - APK Android
     instance_type: mac_mini_m2
-    max_build_duration: 120
+    max_build_duration: 60
 
     environment:
-      flutter: "3.50.1"
+      flutter: "3.50.3"
       java: 17
 
     cache:
@@ -15,110 +18,46 @@ workflows:
         - $HOME/.gradle/wrapper/dists
 
     scripts:
-      - name: Verify and extract the current build kit
+      - name: Núcleo de dominio (incluye el Anexo A)
         script: |
           set -euo pipefail
-          KIT_ARCHIVE="$CM_BUILD_DIR/Control_Comercial_Codemagic_Kit_v2.zip"
-          KIT_DIR="$CM_BUILD_DIR/kit"
-          SOURCE_DIR="$CM_BUILD_DIR/source"
+          cd packages/control_core
+          dart pub get
+          dart analyze --fatal-infos
+          dart test
 
-          test -s "$KIT_ARCHIVE"
-          unzip -tq "$KIT_ARCHIVE" >/dev/null
-          mkdir -p "$KIT_DIR" "$SOURCE_DIR"
-          unzip -q "$KIT_ARCHIVE" -d "$KIT_DIR"
-
-          test -s "$KIT_DIR/SHA256SUMS.txt"
-          (
-            cd "$KIT_DIR"
-            shasum -a 256 -c SHA256SUMS.txt
-          )
-
-          if ! cmp -s "$CM_BUILD_DIR/codemagic.yaml" "$KIT_DIR/codemagic.yaml"; then
-            echo "El codemagic.yaml del repositorio no coincide con el incluido en el kit." >&2
-            exit 1
-          fi
-
-          APP_ZIP="$KIT_DIR/Control_Comercial_Android_v0.9.6_Codemagic.zip"
-          test -s "$APP_ZIP"
-          unzip -tq "$APP_ZIP" >/dev/null
-          unzip -q "$APP_ZIP" -d "$SOURCE_DIR"
-
-          APP_DIR="$SOURCE_DIR/Control_Comercial_Android_v0.9.6"
-          test -s "$APP_DIR/pubspec.yaml"
-          test -s "$APP_DIR/packages/business_core/pubspec.yaml"
-          test -s "$APP_DIR/assets/catalog_seed.json"
-          test -s "$APP_DIR/lib/data/catalog_seeder.dart"
-          test -s "$APP_DIR/lib/data/app_database.dart"
-          test -s "$APP_DIR/lib/data/app_repository.dart"
-          test -s "$APP_DIR/lib/services/backup_service.dart"
-          test -s "$APP_DIR/packages/business_core/lib/services/calculation_service.dart"
-          test -s "$APP_DIR/packages/business_core/test/core_logic_test.dart"
-          test -s "$APP_DIR/packages/business_core/test/reconciliation_test.dart"
-          test -s "$APP_DIR/test/data/app_repository_sqlite_test.dart"
-          test -s "$APP_DIR/tool/bootstrap_android.sh"
-          test -s "$APP_DIR/tool/ensure_android_sdk.py"
-          test -s "$APP_DIR/tool/verify_android_application_id.py"
-          test -s "$APP_DIR/tool/verify_reference_rules.py"
-
-          grep -Fq 'version: 0.9.6+53' "$APP_DIR/pubspec.yaml"
-          grep -Fq "sdk: '>=3.11.0 <4.0.0'" "$APP_DIR/pubspec.yaml"
-          grep -Fq 'exact_decimal_report_precision_v1' "$APP_DIR/lib/data/catalog_seeder.dart"
-          grep -Fq 'historical_report_recalculated_with_exact_decimal_precision' "$APP_DIR/lib/data/catalog_seeder.dart"
-          grep -Fq 'signingConfig = signingConfigs.getByName("debug")' "$APP_DIR/tool/bootstrap_android.sh"
-          grep -Fq 'dart analyze --fatal-warnings' "$APP_DIR/tool/bootstrap_android.sh"
-          grep -Fq 'dart test' "$APP_DIR/tool/bootstrap_android.sh"
-          grep -Fq 'flutter test --no-pub' "$APP_DIR/tool/bootstrap_android.sh"
-          grep -Fq 'flutter build apk --release' "$APP_DIR/tool/bootstrap_android.sh"
-
-          python3 - "$APP_DIR" <<'PY'
-          import json
-          import sys
-          from pathlib import Path
-
-          root = Path(sys.argv[1])
-          data = json.loads((root / 'assets/catalog_seed.json').read_text(encoding='utf-8'))
-          if not isinstance(data.get('products'), list):
-              raise SystemExit('catalog_seed.json no contiene una lista products válida.')
-          print(f"Proyecto extraído: Cafetería Rubí 0.9.6+53; {len(data['products'])} productos semilla.")
-          PY
-
-          echo "Kit y fuente actual verificados. No se necesita un keystore privado: release usa firma debug."
-
-      - name: Run project checks and build the release APK
+      - name: App (análisis y pruebas)
         script: |
           set -euo pipefail
-          APP_DIR="$CM_BUILD_DIR/source/Control_Comercial_Android_v0.9.6"
-          cd "$APP_DIR"
-          bash tool/bootstrap_android.sh --build-apk
+          cd app
+          flutter pub get
+          flutter analyze --fatal-infos
+          flutter test
 
-      - name: Verify APK identity, alignment and signature
+      - name: APK release
         script: |
           set -euo pipefail
-          APP_DIR="$CM_BUILD_DIR/source/Control_Comercial_Android_v0.9.6"
-          APK="$APP_DIR/build/app/outputs/flutter-apk/app-release.apk"
-          BUILD_TOOLS="$ANDROID_SDK_ROOT/build-tools/36.0.0"
-          AAPT="$BUILD_TOOLS/aapt"
-          ZIPALIGN="$BUILD_TOOLS/zipalign"
-          APKSIGNER="$BUILD_TOOLS/apksigner"
+          cd app
+          flutter build apk --release
 
+      - name: Comprobar identidad, alineación y firma de la APK
+        script: |
+          set -euo pipefail
+          APK="$CM_BUILD_DIR/app/build/app/outputs/flutter-apk/app-release.apk"
+          # La versión de build-tools más alta instalada en la máquina de Codemagic.
+          BUILD_TOOLS="$(ls -d "$ANDROID_SDK_ROOT"/build-tools/*/ | awk -F/ '{print $(NF-1)"\t"$0}' | sort -t. -k1,1n -k2,2n -k3,3n | tail -1 | cut -f2)"
           test -s "$APK"
-          test -x "$AAPT"
-          test -x "$ZIPALIGN"
-          test -x "$APKSIGNER"
           unzip -tq "$APK" >/dev/null
-          "$ZIPALIGN" -c -p 4 "$APK"
-
-          PACKAGE_NAME="$("$AAPT" dump badging "$APK" | sed -n "s/^package: name='\\([^']*\\)'.*/\\1/p")"
-          if [[ "$PACKAGE_NAME" != "com.controlcomercial" ]]; then
+          "$BUILD_TOOLS/zipalign" -c -p 4 "$APK"
+          PACKAGE_NAME="$("$BUILD_TOOLS/aapt" dump badging "$APK" | sed -n "s/^package: name='\([^']*\)'.*/\1/p")"
+          if [[ "$PACKAGE_NAME" != "com.controlcomercial.nueva" ]]; then
             echo "applicationId incorrecto en la APK: ${PACKAGE_NAME:-vacío}" >&2
             exit 1
           fi
-
-          "$APKSIGNER" verify --verbose "$APK"
-          echo "APK válida: applicationId=$PACKAGE_NAME; release firmado con debug."
+          "$BUILD_TOOLS/apksigner" verify --verbose "$APK"
+          echo "APK válida: applicationId=$PACKAGE_NAME (se instala junto a la v0.9.6); firmada con debug."
           ls -lh "$APK"
 
     artifacts:
-      - source/Control_Comercial_Android_v0.9.6/build/app/outputs/flutter-apk/app-release.apk
-      - source/Control_Comercial_Android_v0.9.6/pubspec.lock
-      - source/Control_Comercial_Android_v0.9.6/packages/business_core/pubspec.lock
+      - app/build/app/outputs/flutter-apk/app-release.apk
+      - app/pubspec.lock
